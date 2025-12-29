@@ -68,6 +68,7 @@ describe("kv", () => {
 					      --cwd       Run as if Wrangler was started in the specified directory instead of the current working directory  [string]
 					  -e, --env       Environment to use for operations, and for selecting .env and .dev.vars files  [string]
 					      --env-file  Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]
+					      --profile  Use a named Wrangler login profile for authentication  [string]
 					  -h, --help      Show help  [boolean]
 					  -v, --version   Show version number  [boolean]
 
@@ -104,6 +105,7 @@ describe("kv", () => {
 					      --cwd       Run as if Wrangler was started in the specified directory instead of the current working directory  [string]
 					  -e, --env       Environment to use for operations, and for selecting .env and .dev.vars files  [string]
 					      --env-file  Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]
+					      --profile  Use a named Wrangler login profile for authentication  [string]
 					  -h, --help      Show help  [boolean]
 					  -v, --version   Show version number  [boolean]
 
@@ -473,6 +475,7 @@ describe("kv", () => {
 					      --cwd       Run as if Wrangler was started in the specified directory instead of the current working directory  [string]
 					  -e, --env       Environment to use for operations, and for selecting .env and .dev.vars files  [string]
 					      --env-file  Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]
+					      --profile  Use a named Wrangler login profile for authentication  [string]
 					  -h, --help      Show help  [boolean]
 					  -v, --version   Show version number  [boolean]
 

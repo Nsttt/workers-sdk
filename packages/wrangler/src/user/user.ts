@@ -235,6 +235,12 @@ import { logger } from "../logger";
 import openInBrowser from "../open-in-browser";
 import { domainUsesAccess } from "./access";
 import {
+	getAuthProfile,
+	getAuthProfileConfigPath,
+	isValidAuthProfileName,
+} from "./auth-profile";
+import { saveProfileMapping } from "./auth-profile-map";
+import {
 	getAuthDomainFromEnv,
 	getAuthUrlFromEnv,
 	getClientIdFromEnv,
@@ -399,14 +405,27 @@ function getCallbackUrl(host = "localhost", port = 8976) {
 	return `http://${host}:${port}/oauth/callback`;
 }
 
-let localState: State = {
-	...getAuthTokens(),
-};
+let localState: State | undefined;
+let localStateProfile: string | undefined;
+
+function getLocalState(): State {
+	const profile = getAuthProfile();
+	if (!localState || localStateProfile !== profile) {
+		localStateProfile = profile;
+		localState = {
+			...(getAuthTokens(undefined, profile) ?? {}),
+		};
+	}
+	return localState;
+}
 
 /**
  * Compute the current auth tokens.
  */
-function getAuthTokens(config?: UserAuthConfig): AuthTokens | undefined {
+function getAuthTokens(
+	config?: UserAuthConfig,
+	profile?: string
+): AuthTokens | undefined {
 	// get refreshToken/accessToken from fs if exists
 	try {
 		// if the environment variable is available, we don't need to do anything here
@@ -416,7 +435,7 @@ function getAuthTokens(config?: UserAuthConfig): AuthTokens | undefined {
 
 		// otherwise try loading from the user auth config file.
 		const { oauth_token, refresh_token, expiration_time, scopes, api_token } =
-			config || readAuthConfigFile();
+			config || readAuthConfigFile(profile);
 
 		if (oauth_token) {
 			return {
@@ -457,14 +476,16 @@ export function reinitialiseAuthTokens(): void;
 export function reinitialiseAuthTokens(config: UserAuthConfig): void;
 
 export function reinitialiseAuthTokens(config?: UserAuthConfig): void {
+	localStateProfile = getAuthProfile();
 	localState = {
-		...getAuthTokens(config),
+		...(getAuthTokens(config, localStateProfile) ?? {}),
 	};
 }
 
 export function getAPIToken(): ApiCredentials | undefined {
-	if (localState.apiToken) {
-		return { apiToken: localState.apiToken };
+	const state = getLocalState();
+	if (state.apiToken) {
+		return { apiToken: state.apiToken };
 	}
 
 	const localAPIToken = getAuthFromEnv();
@@ -472,7 +493,7 @@ export function getAPIToken(): ApiCredentials | undefined {
 		return localAPIToken;
 	}
 
-	const storedAccessToken = localState.accessToken?.value;
+	const storedAccessToken = state.accessToken?.value;
 	if (storedAccessToken) {
 		return { apiToken: storedAccessToken };
 	}
@@ -672,7 +693,7 @@ function isReturningFromAuthServer(query: ParsedUrlQuery): boolean {
 		return false;
 	}
 
-	const state = localState;
+	const state = getLocalState();
 
 	const stateQueryParam = query.state;
 	if (stateQueryParam !== state.stateQueryParam) {
@@ -696,7 +717,8 @@ async function getAuthURL(
 	const { codeChallenge, codeVerifier } = await generatePKCECodes();
 	const stateQueryParam = generateRandomState(RECOMMENDED_STATE_LENGTH);
 
-	Object.assign(localState, {
+	const state = getLocalState();
+	Object.assign(state, {
 		codeChallenge,
 		codeVerifier,
 		stateQueryParam,
@@ -727,13 +749,14 @@ type TokenResponse =
  * Refresh an access token from the remote service.
  */
 async function exchangeRefreshTokenForAccessToken(): Promise<AccessContext> {
-	if (!localState.refreshToken) {
+	const state = getLocalState();
+	if (!state.refreshToken) {
 		logger.warn("No refresh token is present.");
 	}
 
 	const params = new URLSearchParams({
 		grant_type: "refresh_token",
-		refresh_token: localState.refreshToken?.value ?? "",
+		refresh_token: state.refreshToken?.value ?? "",
 		client_id: getClientIdFromEnv(),
 	});
 
@@ -773,10 +796,10 @@ async function exchangeRefreshTokenForAccessToken(): Promise<AccessContext> {
 				value: access_token,
 				expiry: new Date(Date.now() + expires_in * 1000).toISOString(),
 			};
-			localState.accessToken = accessToken;
+			state.accessToken = accessToken;
 
 			if (refresh_token) {
-				localState.refreshToken = {
+				state.refreshToken = {
 					value: refresh_token,
 				};
 			}
@@ -785,13 +808,13 @@ async function exchangeRefreshTokenForAccessToken(): Promise<AccessContext> {
 				// Multiple scopes are passed and delimited by spaces,
 				// despite using the singular name "scope".
 				scopes = scope.split(" ") as Scope[];
-				localState.scopes = scopes;
+				state.scopes = scopes;
 			}
 
 			const accessContext: AccessContext = {
 				token: accessToken,
 				scopes,
-				refreshToken: localState.refreshToken,
+				refreshToken: state.refreshToken,
 			};
 			return accessContext;
 		} catch (error) {
@@ -808,7 +831,8 @@ async function exchangeRefreshTokenForAccessToken(): Promise<AccessContext> {
  * Fetch an access token from the remote service.
  */
 async function exchangeAuthCodeForAccessToken(): Promise<AccessContext> {
-	const { authorizationCode, codeVerifier = "" } = localState;
+	const state = getLocalState();
+	const { authorizationCode, codeVerifier = "" } = state;
 
 	if (!codeVerifier) {
 		logger.warn("No code verifier is being sent.");
@@ -843,17 +867,17 @@ async function exchangeAuthCodeForAccessToken(): Promise<AccessContext> {
 	}
 	const { access_token, expires_in, refresh_token, scope } = json;
 	let scopes: Scope[] = [];
-	localState.hasAuthCodeBeenExchangedForAccessToken = true;
+	state.hasAuthCodeBeenExchangedForAccessToken = true;
 
 	const expiryDate = new Date(Date.now() + expires_in * 1000);
 	const accessToken: AccessToken = {
 		value: access_token,
 		expiry: expiryDate.toISOString(),
 	};
-	localState.accessToken = accessToken;
+	state.accessToken = accessToken;
 
 	if (refresh_token) {
-		localState.refreshToken = {
+		state.refreshToken = {
 			value: refresh_token,
 		};
 	}
@@ -862,13 +886,13 @@ async function exchangeAuthCodeForAccessToken(): Promise<AccessContext> {
 		// Multiple scopes are passed and delimited by spaces,
 		// despite using the singular name "scope".
 		scopes = scope.split(" ") as Scope[];
-		localState.scopes = scopes;
+		state.scopes = scopes;
 	}
 
 	const accessContext: AccessContext = {
 		token: accessToken,
 		scopes,
-		refreshToken: localState.refreshToken,
+		refreshToken: state.refreshToken,
 	};
 	return accessContext;
 }
@@ -911,19 +935,35 @@ async function generatePKCECodes(): Promise<PKCECodes> {
 	return { codeChallenge, codeVerifier };
 }
 
-export function getAuthConfigFilePath() {
+export function getAuthConfigFilePath(
+	profile: string | undefined = getAuthProfile()
+) {
+	if (profile !== undefined && !isValidAuthProfileName(profile)) {
+		throw new UserError(
+			`Invalid Wrangler profile name "${profile}". Use letters, numbers, ".", "_" or "-".`
+		);
+	}
 	const environment = getCloudflareApiEnvironmentFromEnv();
-	const filePath = `${USER_AUTH_CONFIG_PATH}/${environment === "production" ? "default.toml" : `${environment}.toml`}`;
+	const fileName =
+		environment === "production" ? "default.toml" : `${environment}.toml`;
+	const basePath = path.join(getGlobalWranglerConfigPath(), USER_AUTH_CONFIG_PATH);
 
-	return path.join(getGlobalWranglerConfigPath(), filePath);
+	if (!profile) {
+		return path.join(basePath, fileName);
+	}
+
+	return path.join(basePath, "profiles", profile, fileName);
 }
 
 /**
  * Writes a a wrangler config file (auth credentials) to disk,
  * and updates the user auth state with the new credentials.
  */
-export function writeAuthConfigFile(config: UserAuthConfig) {
-	const configPath = getAuthConfigFilePath();
+export function writeAuthConfigFile(
+	config: UserAuthConfig,
+	profile?: string
+) {
+	const configPath = getAuthConfigFilePath(profile);
 
 	mkdirSync(path.dirname(configPath), {
 		recursive: true,
@@ -935,8 +975,8 @@ export function writeAuthConfigFile(config: UserAuthConfig) {
 	reinitialiseAuthTokens();
 }
 
-export function readAuthConfigFile(): UserAuthConfig {
-	return parseTOML(readFileSync(getAuthConfigFilePath())) as UserAuthConfig;
+export function readAuthConfigFile(profile?: string): UserAuthConfig {
+	return parseTOML(readFileSync(getAuthConfigFilePath(profile))) as UserAuthConfig;
 }
 
 type LoginProps = {
@@ -983,7 +1023,7 @@ export async function getOAuthTokenFromLocalState(): Promise<
 	string | undefined
 > {
 	// Check if we have an OAuth token
-	if (!localState.accessToken) {
+	if (!getLocalState().accessToken) {
 		return undefined;
 	}
 
@@ -995,7 +1035,7 @@ export async function getOAuthTokenFromLocalState(): Promise<
 		}
 	}
 
-	return localState.accessToken?.value;
+	return getLocalState().accessToken?.value;
 }
 
 export async function getOauthToken(options: {
@@ -1166,6 +1206,11 @@ export async function login(
 
 	logger.log(`Successfully logged in.`);
 
+	const profile = getAuthProfile();
+	if (profile) {
+		saveProfileMapping(profile, getAuthProfileConfigPath());
+	}
+
 	purgeConfigCaches();
 
 	return true;
@@ -1175,7 +1220,7 @@ export async function login(
  * Checks to see if the access token has expired.
  */
 function isAccessTokenExpired(): boolean {
-	const { accessToken } = localState;
+	const { accessToken } = getLocalState();
 	return Boolean(accessToken && new Date() >= new Date(accessToken.expiry));
 }
 
@@ -1213,8 +1258,9 @@ export async function logout(): Promise<void> {
 		return;
 	}
 
-	if (!localState.accessToken) {
-		if (!localState.refreshToken) {
+	const state = getLocalState();
+	if (!state.accessToken) {
+		if (!state.refreshToken) {
 			logger.log("Not logged in, exiting...");
 			return;
 		}
@@ -1222,7 +1268,7 @@ export async function logout(): Promise<void> {
 		const body =
 			`client_id=${encodeURIComponent(getClientIdFromEnv())}&` +
 			`token_type_hint=refresh_token&` +
-			`token=${encodeURIComponent(localState.refreshToken?.value || "")}`;
+			`token=${encodeURIComponent(state.refreshToken?.value || "")}`;
 
 		const response = await fetch(getRevokeUrlFromEnv(), {
 			method: "POST",
@@ -1239,7 +1285,7 @@ export async function logout(): Promise<void> {
 	const body =
 		`client_id=${encodeURIComponent(getClientIdFromEnv())}&` +
 		`token_type_hint=refresh_token&` +
-		`token=${encodeURIComponent(localState.refreshToken?.value || "")}`;
+		`token=${encodeURIComponent(state.refreshToken?.value || "")}`;
 
 	const response = await fetch(getRevokeUrlFromEnv(), {
 		method: "POST",
@@ -1352,8 +1398,9 @@ export function requireApiToken(): ApiCredentials {
  * Save the given account details to a cache
  */
 function saveAccountToCache(account: { id: string; name: string }): void {
+	const cacheFileName = getAccountCacheFileName();
 	saveToConfigCache<{ account: { id: string; name: string } }>(
-		"wrangler-account.json",
+		cacheFileName,
 		{ account }
 	);
 }
@@ -1365,8 +1412,13 @@ export function getAccountFromCache():
 	| undefined
 	| { id: string; name: string } {
 	return getConfigCache<{ account: { id: string; name: string } }>(
-		"wrangler-account.json"
+		getAccountCacheFileName()
 	).account;
+}
+
+function getAccountCacheFileName(): string {
+	const profile = getAuthProfile();
+	return profile ? `wrangler-account.${profile}.json` : "wrangler-account.json";
 }
 
 /**
@@ -1374,7 +1426,7 @@ export function getAccountFromCache():
  * if the token is an OAuth token.
  */
 export function getScopes(): Scope[] | undefined {
-	return localState.scopes;
+	return getLocalState().scopes;
 }
 
 export function printScopes(scopes: Scope[]) {

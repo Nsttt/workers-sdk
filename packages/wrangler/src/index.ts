@@ -292,6 +292,16 @@ import {
 	logoutCommand,
 	whoamiCommand,
 } from "./user/commands";
+import {
+	isValidAuthProfileName,
+	normalizeAuthProfileName,
+	setAuthProfile,
+	setAuthProfileConfigPath,
+} from "./user/auth-profile";
+import {
+	resolveProfileRootPath,
+	resolveProfileFromPath,
+} from "./user/auth-profile-map";
 import { betaCmdColor, proxy } from "./utils/constants";
 import { debugLogFilepath } from "./utils/log-file";
 import { vectorizeCreateCommand } from "./vectorize/create";
@@ -387,6 +397,11 @@ export function createCLIParser(argv: string[]) {
 			array: true,
 			requiresArg: true,
 		},
+		profile: {
+			describe: "Use a named Wrangler login profile for authentication",
+			type: "string",
+			requiresArg: true,
+		},
 		"experimental-provision": {
 			describe: `Experimental: Enable automatic resource provisioning`,
 			type: "boolean",
@@ -428,9 +443,46 @@ export function createCLIParser(argv: string[]) {
 		.version(false)
 		.options(globalFlags)
 		.check(demandSingleValue("cwd"))
+		.check(demandSingleValue("profile"))
 		.middleware((_argv) => {
 			if (_argv.cwd) {
 				process.chdir(_argv.cwd);
+			}
+		})
+		.middleware((args) => {
+			const normalizedProfile = normalizeAuthProfileName(
+				args.profile as string | undefined
+			);
+			if (args.profile !== undefined && normalizedProfile === undefined) {
+				throw new CommandLineArgsError(
+					`The argument "--profile" expects a non-empty value.`
+				);
+			}
+			if (
+				normalizedProfile !== undefined &&
+				!isValidAuthProfileName(normalizedProfile)
+			) {
+				throw new CommandLineArgsError(
+					`Invalid profile name "${normalizedProfile}". Use letters, numbers, ".", "_" or "-".`
+				);
+			}
+
+			const profileRootPath = resolveProfileRootPath({
+				configPath:
+					typeof args.config === "string" && args.config.trim() !== ""
+						? args.config
+						: undefined,
+				cwd: process.cwd(),
+			});
+			setAuthProfileConfigPath(profileRootPath);
+
+			setAuthProfile(normalizedProfile);
+
+			if (normalizedProfile === undefined) {
+				const mappedProfile = resolveProfileFromPath(profileRootPath);
+				if (mappedProfile) {
+					setAuthProfile(mappedProfile);
+				}
 			}
 		})
 		.check(
@@ -477,7 +529,7 @@ export function createCLIParser(argv: string[]) {
 		"Examples:": `${chalk.bold("EXAMPLES")}`,
 	});
 	wrangler.group(
-		["config", "cwd", "env", "env-file", "help", "version"],
+		["config", "cwd", "env", "env-file", "profile", "help", "version"],
 		`${chalk.bold("GLOBAL FLAGS")}`
 	);
 	wrangler.help("help", "Show help").alias("h", "help");

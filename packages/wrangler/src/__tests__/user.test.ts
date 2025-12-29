@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
 	COMPLIANCE_REGION_CONFIG_UNKNOWN,
 	getGlobalWranglerConfigPath,
@@ -217,6 +219,58 @@ describe("User", () => {
 				expiration_time: expect.any(String),
 				scopes: ["account:read"],
 			});
+		});
+
+		it("login writes auth state to a profile-specific config file", async () => {
+			writeWranglerConfig({ name: "profile-worker" });
+			mockOAuthServerCallback("success");
+
+			let counter = 0;
+			msw.use(
+				http.post(
+					"*/oauth2/token",
+					async () => {
+						counter += 1;
+
+						return HttpResponse.json({
+							access_token: "test-access-token",
+							expires_in: 100000,
+							refresh_token: "test-refresh-token",
+							scope: "account:read",
+						});
+					},
+					{ once: true }
+				)
+			);
+
+			await runWrangler("--profile=personal login");
+
+			expect(counter).toBe(1);
+			expect(normalizeString(getAuthConfigFilePath())).toBe(
+				normalizeString(
+					`${getGlobalWranglerConfigPath()}/config/profiles/personal/default.toml`
+				)
+			);
+			expect(readAuthConfigFile()).toEqual<UserAuthConfig>({
+				api_token: undefined,
+				oauth_token: "test-access-token",
+				refresh_token: "test-refresh-token",
+				expiration_time: expect.any(String),
+				scopes: ["account:read"],
+			});
+
+			const mapPath = path.join(
+				getGlobalWranglerConfigPath(),
+				"config/profiles/paths.json"
+			);
+			const mapping = JSON.parse(
+				readFileSync(mapPath, "utf-8")
+			) as { mappings: Record<string, string> };
+			const expectedConfigPath = normalizeString(process.cwd());
+			const mappedProfile = Object.entries(mapping.mappings)
+				.map(([key, value]) => [normalizeString(key), value] as const)
+				.find(([key]) => key === expectedConfigPath)?.[1];
+			expect(mappedProfile).toBe("personal");
 		});
 
 		it('should error if the compliance region is not "public"', async () => {
